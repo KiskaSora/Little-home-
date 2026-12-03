@@ -44,7 +44,7 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
  u uuid:=auth.uid(); w uuid; wid uuid; wr lh_private.worlds%rowtype;
  p lh_private.residents%rowtype; q lh_private.residents%rowtype;
- a uuid; b uuid; n text; nick text; v text; action_name text; room_name text;
+ ra uuid; rb uuid; n text; player_nick text; v text; action_name text; room_name text;
  steps integer; i integer; used uuid[]; h integer; e integer; s integer; m integer;
  score numeric; best numeric; candidate record; nowtime timestamptz:=clock_timestamp();
  tr jsonb; lk jsonb; av text; jb text;
@@ -54,8 +54,8 @@ begin
   return coalesce((select jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'host',x.owner=u) order by x.created desc) from lh_private.worlds x join lh_private.members y on y.world=x.id where y.user_id=u),'[]');
  end if;
  if op in ('create','join') then
-  nick:=left(btrim(coalesce(arg->>'nick','')),40);
-  if nick='' then raise exception 'Введите имя игрока'; end if;
+  player_nick:=left(btrim(coalesce(arg->>'nick','')),40);
+  if player_nick='' then raise exception 'Введите имя игрока'; end if;
   if op='create' then
    perform pg_advisory_xact_lock(hashtext(u::text)::bigint);
    if (select count(*) from lh_private.worlds where owner=u)>=10 then raise exception 'Лимит домов: 10'; end if;
@@ -67,7 +67,7 @@ begin
    if w is null then raise exception 'Приглашение недействительно'; end if;
    if not exists(select 1 from lh_private.members where world=w and user_id=u) and (select count(*) from lh_private.members where world=w)>=12 then raise exception 'Дом заполнен'; end if;
   end if;
-  insert into lh_private.members(world,user_id,nick) values(w,u,nick) on conflict(world,user_id) do nothing;
+  insert into lh_private.members(world,user_id,nick) values(w,u,player_nick) on conflict(world,user_id) do nothing;
   return jsonb_build_object('id',w);
  end if;
  w:=(arg->>'world')::uuid;
@@ -97,9 +97,9 @@ begin
   delete from lh_private.residents where id=(arg->>'id')::uuid and world=w and owner=u;
   if not found then raise exception 'Можно удалять только своих жильцов'; end if;
  elsif op='relation' then
-  a:=(arg->>'a')::uuid; b:=(arg->>'b')::uuid;
-  if a=b or not exists(select 1 from lh_private.residents where id=a and world=w and owner=u) or not exists(select 1 from lh_private.residents where id=b and world=w) then raise exception 'Нет права менять отношения'; end if;
-  insert into lh_private.relations(a,b,allowed) values(a,b,coalesce((arg->>'allowed')::boolean,false)) on conflict(a,b) do update set allowed=excluded.allowed;
+  ra:=(arg->>'a')::uuid; rb:=(arg->>'b')::uuid;
+  if ra=rb or not exists(select 1 from lh_private.residents where id=ra and world=w and owner=u) or not exists(select 1 from lh_private.residents where id=rb and world=w) then raise exception 'Нет права менять отношения'; end if;
+  insert into lh_private.relations(a,b,allowed) values(ra,rb,coalesce((arg->>'allowed')::boolean,false)) on conflict(a,b) do update set allowed=excluded.allowed;
  elsif op not in ('get','start','pause','step') then raise exception 'Неизвестная команда';
  end if;
  nowtime:=clock_timestamp();
@@ -117,9 +117,9 @@ begin
     elsif p.energy<35 then action_name:='Отдыхает';room_name:='bed';e:=32;
     else
      select * into q from lh_private.residents z where z.world=w and z.id<>p.id and not(z.id=any(used)) and z.hunger>=25 and z.energy>=25 order by random() limit 1;
-     if found and random()<case when p.traits ? 'Застенчивость' then .30 else .55 end+(100-p.social)*.003 then
+     if found and random()<(case when p.traits ? 'Застенчивость' then .30 else .55 end+(100-p.social)*.003) then
       insert into lh_private.relations(a,b) values(p.id,q.id),(q.id,p.id) on conflict do nothing;
-      if exists(select 1 from lh_private.relations r join lh_private.relations z on z.a=r.b and z.b=r.a where r.a=p.id and r.b=q.id and r.allowed and z.allowed and r.affinity>=45 and z.affinity>=45) and coalesce(p.likes->>'Объятия','0')<>'-1' and coalesce(q.likes->>'Объятия','0')<>'-1' and random()<case when p.traits ? 'Тактильность' then .8 else .45 end then
+      if exists(select 1 from lh_private.relations r join lh_private.relations z on z.a=r.b and z.b=r.a where r.a=p.id and r.b=q.id and r.allowed and z.allowed and r.affinity>=45 and z.affinity>=45) and coalesce(p.likes->>'Объятия','0')<>'-1' and coalesce(q.likes->>'Объятия','0')<>'-1' and random()<(case when p.traits ? 'Тактильность' then .8 else .45 end) then
        action_name:='Обнимается с '; update lh_private.relations set romance=least(100,romance+3) where (a=p.id and b=q.id) or (a=q.id and b=p.id);
       else action_name:='Беседует с '; end if;
       update lh_private.relations set affinity=least(100,affinity+2) where (a=p.id and b=q.id) or (a=q.id and b=p.id);
